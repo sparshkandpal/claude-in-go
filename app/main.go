@@ -2,13 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 )
+
+type ReadArgs struct {
+	FilePath string `json:"file_path"`
+}
 
 func main() {
 	var prompt string
@@ -51,7 +57,7 @@ func main() {
 							"type": "object",
 							"properties": map[string]any{
 								"file_path": map[string]any{
-									"type":        "string",
+									"type":  "string",
 									"description": "The path to the file to read",
 								},
 							},
@@ -62,15 +68,42 @@ func main() {
 			},
 		},
 	)
+
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
+
 	if len(resp.Choices) == 0 {
 		panic("No choices in response")
 	}
 
 	fmt.Fprintln(os.Stderr, "Logs from your program will appear here!")
 
-	fmt.Print(resp.Choices[0].Message.Content)
+	message := resp.Choices[0].Message 
+
+	if len(message.ToolCalls) > 0 {
+		toolCall := message.ToolCalls[0]
+
+		if toolCall.Function.Name == "Read" {
+			var args ReadArgs
+
+			if err := json.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
+				fmt.Fprintf(os.Stderr, "failed to parse tool arguments: %v\n", err)
+				os.Exit(1)
+			}
+
+			cleanPath := filepath.Clean(args.FilePath)
+
+			data, err := os.ReadFile(cleanPath)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "failed to read file: %v\n", err)
+					os.Exit(1)
+				}
+
+			fmt.Println(string(data))
+		}
+	} else {
+		fmt.Print(resp.Choices[0].Message.Content)
+	}
 }
