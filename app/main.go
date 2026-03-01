@@ -35,75 +35,80 @@ func main() {
 		panic("Env variable OPENROUTER_API_KEY not found")
 	}
 
-	client := openai.NewClient(option.WithAPIKey(apiKey), option.WithBaseURL(baseUrl))
-	resp, err := client.Chat.Completions.New(context.Background(),
-		openai.ChatCompletionNewParams{
-			Model: "anthropic/claude-haiku-4.5",
-			Messages: []openai.ChatCompletionMessageParamUnion{
-				{
-					OfUser: &openai.ChatCompletionUserMessageParam{
-						Content: openai.ChatCompletionUserMessageParamContentUnion{
-							OfString: openai.String(prompt),
+	tools := []openai.ChatCompletionToolUnionParam{
+		openai.ChatCompletionFunctionTool(
+			openai.FunctionDefinitionParam{
+				Name:        "Read",
+				Description: openai.String("Read and return the contents of a file"),
+				Parameters: openai.FunctionParameters{
+					"type": "object",
+					"properties": map[string]any{
+						"file_path": map[string]any{
+							"type":        "string",
+							"description": "The path to the file to read",
 						},
 					},
+					"required": []string{"file_path"},
 				},
 			},
-			Tools: []openai.ChatCompletionToolUnionParam{
-				openai.ChatCompletionFunctionTool(
-					openai.FunctionDefinitionParam{
-						Name: "Read",
-						Description: openai.String("Read and return the contents of a file"),
-						Parameters: openai.FunctionParameters{
-							"type": "object",
-							"properties": map[string]any{
-								"file_path": map[string]any{
-									"type":  "string",
-									"description": "The path to the file to read",
-								},
-							},
-							"required": []string{"file_path"},
-						},
-					},
-				),
-			},
-		},
-	)
-
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+		),
 	}
 
-	if len(resp.Choices) == 0 {
-		panic("No choices in response")
+	messages := []openai.ChatCompletionMessageParamUnion{
+		openai.UserMessage(prompt),
 	}
 
-	fmt.Fprintln(os.Stderr, "Logs from your program will appear here!")
+	for {
+		resp, err := callLLMModel(apiKey, baseUrl, messages, tools)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
 
-	message := resp.Choices[0].Message 
+		if len(resp.Choices) == 0 {
+			panic("No choices in response")
+		}
 
-	if len(message.ToolCalls) > 0 {
-		toolCall := message.ToolCalls[0]
+		msg := resp.Choices[0].Message
+		messages = append(messages, msg.ToParam())
 
-		if toolCall.Function.Name == "Read" {
-			var args ReadArgs
+		if len(msg.ToolCalls) == 0 {
+			fmt.Print(msg.Content)
+			return
+		}
 
-			if err := json.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
-				fmt.Fprintf(os.Stderr, "failed to parse tool arguments: %v\n", err)
-				os.Exit(1)
-			}
-
-			cleanPath := filepath.Clean(args.FilePath)
-
-			data, err := os.ReadFile(cleanPath)
+		for _, toolCall := range msg.ToolCalls {
+			var result string
+			if toolCall.Function.Name == "Read" {
+				var args ReadArgs
+				if err := json.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
+					fmt.Fprintf(os.Stderr, "failed to parse tool arguments: %v\n", err)
+					os.Exit(1)
+				}
+				cleanPath := filepath.Clean(args.FilePath)
+				data, err := os.ReadFile(cleanPath)
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "failed to read file: %v\n", err)
 					os.Exit(1)
 				}
-
-			fmt.Println(string(data))
+				result = string(data)
+			}
+			messages = append(messages, openai.ToolMessage(result, toolCall.ID))
 		}
-	} else {
-		fmt.Print(resp.Choices[0].Message.Content)
 	}
+}
+
+func callLLMModel(apiKey, baseUrl string, messages []openai.ChatCompletionMessageParamUnion, tools []openai.ChatCompletionToolUnionParam) (openai.ChatCompletion, error) {
+	client := openai.NewClient(option.WithAPIKey(apiKey), option.WithBaseURL(baseUrl))
+	resp, err	:= client.Chat.Completions.New(context.Background(),
+		openai.ChatCompletionNewParams{
+			Model:    "anthropic/claude-haiku-4.5",
+			Messages: messages,
+			Tools:    tools,
+		},
+	)
+	if err != nil {
+		return openai.ChatCompletion{}, err
+	}
+	return *resp, nil
 }
