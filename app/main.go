@@ -16,6 +16,12 @@ type ReadArgs struct {
 	FilePath string `json:"file_path"`
 }
 
+type WriteArgs struct {
+	FilePath string `json:"file_path"`
+	Content  string `json:"content"`
+}
+
+
 func main() {
 	var prompt string
 	flag.StringVar(&prompt, "p", "", "Prompt to send to LLM")
@@ -49,6 +55,26 @@ func main() {
 						},
 					},
 					"required": []string{"file_path"},
+				},
+			},
+		),
+		openai.ChatCompletionFunctionTool(
+			openai.FunctionDefinitionParam{
+				Name:        "Write",
+				Description: openai.String("Write content to a file"),
+				Parameters: openai.FunctionParameters{
+					"type": "object",
+					"required": []string{"file_path", "content"},
+					"properties": map[string]any{
+						"file_path": map[string]any{
+							"type":        "string",
+							"description": "The path to the file to write to",
+						},
+						"content": map[string]any{
+							"type":        "string",
+							"description": "The content to write to the file",
+						},
+					},
 				},
 			},
 		),
@@ -92,6 +118,18 @@ func main() {
 					os.Exit(1)
 				}
 				result = string(data)
+			} else if toolCall.Function.Name == "Write" {
+				var args WriteArgs
+				if err := json.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
+					fmt.Fprintf(os.Stderr, "failed to parse tool arguments: %v\n", err)
+					os.Exit(1)
+				}
+				cleanPath := filepath.Clean(args.FilePath)
+				if err := os.WriteFile(cleanPath, []byte(args.Content), 0644); err != nil {
+					fmt.Fprintf(os.Stderr, "failed to write file: %v\n", err)
+					os.Exit(1)
+				}
+				result = args.Content
 			}
 			messages = append(messages, openai.ToolMessage(result, toolCall.ID))
 		}
