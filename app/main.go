@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"bytes"
 	"path/filepath"
 
 	"github.com/openai/openai-go/v3"
@@ -20,6 +22,11 @@ type WriteArgs struct {
 	FilePath string `json:"file_path"`
 	Content  string `json:"content"`
 }
+
+type BashArgs struct {
+	Command string `json:"command"`
+}
+
 
 
 func main() {
@@ -78,6 +85,22 @@ func main() {
 				},
 			},
 		),
+		openai.ChatCompletionFunctionTool(
+			openai.FunctionDefinitionParam{
+				Name:        "Bash",
+				Description: openai.String("Execute a Bash command"),
+				Parameters: openai.FunctionParameters{
+					"type": "object",
+					"properties": map[string]any{
+						"command": map[string]any{
+							"type":        "string",
+							"description": "The command to execute",
+						},
+					},
+					"required": []string{"command"},
+				},
+			},
+		),
 	}
 
 	messages := []openai.ChatCompletionMessageParamUnion{
@@ -130,6 +153,22 @@ func main() {
 					os.Exit(1)
 				}
 				result = args.Content
+			} else if toolCall.Function.Name == "Bash" {
+				var args BashArgs
+				if err := json.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
+					fmt.Fprintf(os.Stderr, "failed to parse tool arguments: %v\n", err)
+					os.Exit(1)
+				}
+
+				cmd := exec.Command("bash", "-c", args.Command)
+				var out bytes.Buffer
+				cmd.Stdout = &out
+				cmd.Stderr = &out
+				if err := cmd.Run(); err != nil {
+					fmt.Fprintf(os.Stderr, "failed to execute command: %v\n", err)
+					os.Exit(1)
+				}
+				result = out.String()
 			}
 			messages = append(messages, openai.ToolMessage(result, toolCall.ID))
 		}
